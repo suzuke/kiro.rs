@@ -72,6 +72,36 @@ impl ConversationState {
         self.history = history;
         self
     }
+
+    /// 移除历史消息中的所有图片（保留 currentMessage 的图片）
+    pub fn remove_history_images(&mut self) {
+        for msg in &mut self.history {
+            if let Message::User(user_msg) = msg {
+                user_msg.user_input_message.images.clear();
+            }
+        }
+    }
+
+    /// 移除所有图片（包括 currentMessage 和历史消息）
+    pub fn remove_all_images(&mut self) {
+        self.remove_history_images();
+        self.current_message.user_input_message.images.clear();
+    }
+
+    /// 截断早期历史消息，保留最近 keep_last 条
+    ///
+    /// 历史消息是 user/assistant 交替排列的，截断时确保从 user 消息开始
+    pub fn truncate_early_history(&mut self, keep_last: usize) {
+        if self.history.len() <= keep_last {
+            return;
+        }
+        let start = self.history.len() - keep_last;
+        // 确保从 user 消息开始（避免以孤立的 assistant 消息开头）
+        let start = (start..self.history.len())
+            .find(|&i| self.history[i].is_user())
+            .unwrap_or(start);
+        self.history = self.history.split_off(start);
+    }
 }
 
 /// 当前消息容器

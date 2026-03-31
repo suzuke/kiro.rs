@@ -891,6 +891,72 @@ fn merge_assistant_messages(
     })
 }
 
+/// Kiro API 请求体大小上限 (3.5MB，为 4MB 上游限制留 buffer)
+pub const MAX_KIRO_PAYLOAD_SIZE: usize = 3_500_000;
+
+/// 裁剪过大的请求体
+///
+/// 逐步缩减策略：
+/// 1. 移除历史消息中的图片（保留 currentMessage 的图片）
+/// 2. 若仍超过，移除所有图片（包括 currentMessage）
+/// 3. 若仍超过，逐步截断早期历史消息
+///
+/// 返回裁剪后的 JSON 字符串，若无需裁剪则返回 None
+pub fn trim_oversized_request(
+    request: &mut crate::kiro::model::requests::kiro::KiroRequest,
+) -> Option<String> {
+    // 第一步：移除历史图片
+    tracing::warn!("请求体超过 {}MB 限制，尝试移除历史图片", MAX_KIRO_PAYLOAD_SIZE / 1_000_000);
+    request.conversation_state.remove_history_images();
+    if let Ok(body) = serde_json::to_string(&request) {
+        if body.len() <= MAX_KIRO_PAYLOAD_SIZE {
+            tracing::info!("移除历史图片后请求体大小: {} bytes", body.len());
+            return Some(body);
+        }
+    }
+
+    // 第二步：移除所有图片
+    tracing::warn!("仍然超过限制，移除所有图片");
+    request.conversation_state.remove_all_images();
+    if let Ok(body) = serde_json::to_string(&request) {
+        if body.len() <= MAX_KIRO_PAYLOAD_SIZE {
+            tracing::info!("移除所有图片后请求体大小: {} bytes", body.len());
+            return Some(body);
+        }
+    }
+
+    // 第三步：逐步截断历史消息
+    let history_len = request.conversation_state.history.len();
+    if history_len > 2 {
+        for keep in (2..history_len).rev() {
+            request.conversation_state.truncate_early_history(keep);
+            if let Ok(body) = serde_json::to_string(&request) {
+                if body.len() <= MAX_KIRO_PAYLOAD_SIZE {
+                    tracing::warn!(
+                        "截断历史消息至 {} 条后请求体大小: {} bytes（原 {} 条）",
+                        request.conversation_state.history.len(),
+                        body.len(),
+                        history_len
+                    );
+                    return Some(body);
+                }
+            }
+        }
+    }
+
+    // 最后尝试：清空所有历史
+    request.conversation_state.history.clear();
+    if let Ok(body) = serde_json::to_string(&request) {
+        if body.len() <= MAX_KIRO_PAYLOAD_SIZE {
+            tracing::warn!("清空所有历史消息后请求体大小: {} bytes", body.len());
+            return Some(body);
+        }
+    }
+
+    tracing::error!("即使清空历史和图片，请求体仍超过限制");
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -21,7 +21,7 @@ use std::time::Duration;
 use tokio::time::interval;
 use uuid::Uuid;
 
-use super::converter::{ConversionError, convert_request};
+use super::converter::{ConversionError, MAX_KIRO_PAYLOAD_SIZE, convert_request, trim_oversized_request};
 use super::middleware::AppState;
 use super::stream::{BufferedStreamContext, SseEvent, StreamContext};
 use super::types::{CountTokensRequest, CountTokensResponse, ErrorResponse, MessagesRequest, Model, ModelsResponse, OutputConfig, Thinking};
@@ -52,6 +52,19 @@ fn map_provider_error(err: Error) -> Response {
             Json(ErrorResponse::new(
                 "invalid_request_error",
                 "Input is too long. Reduce the size of your messages.",
+            )),
+        )
+            .into_response();
+    }
+
+    // 请求格式错误（常见于请求体过大或消息格式异常）
+    if err_str.contains("Improperly formed request") {
+        tracing::warn!(error = %err, "上游拒绝请求：格式错误（可能是请求体过大或消息格式异常）");
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse::new(
+                "invalid_request_error",
+                "Improperly formed request. This is often caused by oversized payloads (e.g. large images) or malformed message sequences.",
             )),
         )
             .into_response();
@@ -242,12 +255,12 @@ pub async fn post_messages(
     };
 
     // 构建 Kiro 请求
-    let kiro_request = KiroRequest {
+    let mut kiro_request = KiroRequest {
         conversation_state: conversion_result.conversation_state,
         profile_arn: state.profile_arn.clone(),
     };
 
-    let request_body = match serde_json::to_string(&kiro_request) {
+    let mut request_body = match serde_json::to_string(&kiro_request) {
         Ok(body) => body,
         Err(e) => {
             tracing::error!("序列化请求失败: {}", e);
@@ -261,6 +274,23 @@ pub async fn post_messages(
                 .into_response();
         }
     };
+
+    // 检查请求体大小，超过限制时自动裁剪
+    if request_body.len() > MAX_KIRO_PAYLOAD_SIZE {
+        match trim_oversized_request(&mut kiro_request) {
+            Some(trimmed) => request_body = trimmed,
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(ErrorResponse::new(
+                        "invalid_request_error",
+                        "Request payload too large even after trimming images and history.",
+                    )),
+                )
+                    .into_response();
+            }
+        }
+    }
 
     tracing::debug!("Kiro request body: {}", request_body);
 
@@ -735,12 +765,12 @@ pub async fn post_messages_cc(
     };
 
     // 构建 Kiro 请求
-    let kiro_request = KiroRequest {
+    let mut kiro_request = KiroRequest {
         conversation_state: conversion_result.conversation_state,
         profile_arn: state.profile_arn.clone(),
     };
 
-    let request_body = match serde_json::to_string(&kiro_request) {
+    let mut request_body = match serde_json::to_string(&kiro_request) {
         Ok(body) => body,
         Err(e) => {
             tracing::error!("序列化请求失败: {}", e);
@@ -754,6 +784,23 @@ pub async fn post_messages_cc(
                 .into_response();
         }
     };
+
+    // 检查请求体大小，超过限制时自动裁剪
+    if request_body.len() > MAX_KIRO_PAYLOAD_SIZE {
+        match trim_oversized_request(&mut kiro_request) {
+            Some(trimmed) => request_body = trimmed,
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(ErrorResponse::new(
+                        "invalid_request_error",
+                        "Request payload too large even after trimming images and history.",
+                    )),
+                )
+                    .into_response();
+            }
+        }
+    }
 
     tracing::debug!("Kiro request body: {}", request_body);
 
