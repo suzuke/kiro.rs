@@ -605,18 +605,39 @@ impl StreamContext {
                 error_message,
             } => {
                 tracing::error!("收到错误事件: {} - {}", error_code, error_message);
-                Vec::new()
+                vec![SseEvent::new(
+                    "error",
+                    json!({
+                        "type": "error",
+                        "error": {
+                            "type": "api_error",
+                            "message": format!("Upstream error ({}): {}", error_code, error_message)
+                        }
+                    }),
+                )]
             }
             Event::Exception {
                 exception_type,
                 message,
             } => {
-                // 处理 ContentLengthExceededException
+                // 处理 ContentLengthExceededException（正常流程，不需要报错）
                 if exception_type == "ContentLengthExceededException" {
                     self.state_manager.set_stop_reason("max_tokens");
+                    tracing::warn!("收到异常事件: {} - {}", exception_type, message);
+                    return Vec::new();
                 }
+                // 其他异常转为 Anthropic error event，让客户端知道该重试
                 tracing::warn!("收到异常事件: {} - {}", exception_type, message);
-                Vec::new()
+                vec![SseEvent::new(
+                    "error",
+                    json!({
+                        "type": "error",
+                        "error": {
+                            "type": "overloaded_error",
+                            "message": format!("Upstream exception ({}): {}", exception_type, message)
+                        }
+                    }),
+                )]
             }
             _ => Vec::new(),
         }
